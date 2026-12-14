@@ -1,0 +1,3 @@
+- insert:
+    - id: automation-run-settings
+      name: '@local/dsh-automation-run-settings'

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Automation run settings",
+    "description": "Gives a scheduled task its own model, reasoning effort, access mode, agent preset and run mode, in a conversation the task owns.",
+    "detail": "docs/DETAIL.md"
+  }
+}

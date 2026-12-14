@@ -25,10 +25,11 @@ async function fixture(t, { missingAgent = false } = {}) {
   const { apply } = await import(`../index.js?home=${encodeURIComponent(home)}`)
   const tools = new Map()
   const runners = []
+  const events = {}, disposers = []
   const writes = []
   const task = { id: 'task', kind: 'rrule', title: request.title, target: { kind: 'new' } }
   const session = { id: 'runner', header: { cwd: home }, access: 'workspace-write' }
-  const model = { current: {}, select(value) { this.current = value } }
+  const model = { current() { return this.value }, select(value) { this.value = value } }
   const info = { id: 'm', reasoning: { efforts: [{ id: 'high' }] } }
   const services = {
     schedule: {
@@ -40,7 +41,7 @@ async function fixture(t, { missingAgent = false } = {}) {
       async modelCatalog() { return { groups: [{ id: 'p', models: [info] }] } },
       async create(options) { runners.push(options); return { sessionId: session.id } },
     },
-    agentPresets: { async remoteExportList() { return { presets: [{ id: 'standard' }] } } },
+    agentPresets: { presetForSession: () => runners.at(-1)?.agentPreset, async remoteExportList() { return { presets: [{ id: 'standard' }] } } },
     permissionPresets: {
       names: ['read-only', 'workspace-write'],
       resolve(name) { return this.names.includes(name) ? name : undefined },
@@ -48,15 +49,20 @@ async function fixture(t, { missingAgent = false } = {}) {
       set(target, value) { target.access = value },
     },
     agents: { get: id => !missingAgent && id === session.id ? { session, model } : undefined },
-    sessions: { async flush() {} },
-    llm: { async resolveCallConfig(config) { return config } },
+    sessions: { async flush() { return true } },
+    llm: { listProviders: () => [{id:'p'}], listModels: async () => [{id:'m'}], resolveModelInfo: async () => info, async resolveCallConfig(config) { return config } },
   }
-  apply({
+  const ctx = {
     get: name => services[name], tools: { register: tool => tools.set(tool.name, tool) },
-    systemPrompt: { section() {} }, inject() {}, on() {}, effect() {},
-  })
+    systemPrompt: { section() {} }, inject() {}, on(k, fn) { events[k] = fn }, effect(fn) { disposers.push(fn()) },
+  }
+  const stop = async () => { for (const dispose of disposers.splice(0)) await dispose() }
+  t.after(stop)
+  apply(ctx)
   const exec = { agent: { session: { id: 'caller', header: { cwd: home } } } }
   return {
+    task, services, events, ctx, stop, restart: async () => { await stop(); apply(ctx) },
+    modes: () => tools.get('automation_modes').execute({}, exec),
     home, runners, writes, model, session, store: path.join(home, 'automation-run-settings.json'),
     create: args => tools.get('automation_task_create').execute(args, exec),
     configure: args => tools.get('automation_task_configure').execute({ id: task.id, ...args }, exec),
@@ -112,7 +118,7 @@ test('reuse creates one configured runner and persists its schedule target', asy
   assert.equal(f.runners.length, 1)
   assert.equal(f.runners[0].agentPreset, 'standard')
   assert.equal(f.runners[0].cwd, f.home)
-  assert.deepEqual(f.model.current, { provider: 'p', model: 'm', reasoningEffort: 'high' })
+  assert.deepEqual(f.model.current(), { provider: 'p', model: 'm', reasoningEffort: 'high' })
   assert.equal(f.session.access, 'read-only')
   assert.equal(f.writes.length, 1)
   assert.deepEqual(f.writes[0].target, { kind: 'session', sessionId: 'runner' })
@@ -132,4 +138,55 @@ test('reapplying identical settings keeps the runner and does not rewrite storag
   assert.equal(f.runners.length, 1)
   assert.equal(f.writes.length, 1)
   assert.equal(fs.statSync(f.store).mtimeMs, before)
+})
+
+test('directory combines model information and async preset roster', async t => {
+  const f = await fixture(t)
+  const catalog = await f.modes()
+  assert.deepEqual(catalog.models, [{ provider: 'p', model: 'm', efforts: ['high'] }])
+  assert.deepEqual(catalog.agentPresets, ['standard'])
+})
+
+test('failed permission readback and failed flush leave original task intact', async t => {
+  const f = await fixture(t)
+  f.services.permissionPresets.set = () => {}
+  await assert.rejects(f.configure(settings))
+  f.services.sessions.flush = async () => false
+  f.session.access = 'read-only'
+  await assert.rejects(f.configure(settings))
+  assert.deepEqual(f.writes, [])
+})
+
+test('stale editor cannot replace destination; reset restores native new target', async t => {
+  const f = await fixture(t)
+  f.task.updatedAt = 'v2'
+  await assert.rejects(f.configure({ ...settings, expectedUpdatedAt: 'v1' }), { status: 409 })
+  assert.equal(f.runners.length, 0)
+  await f.configure(settings)
+  await f.restart()
+  assert.equal((await f.configure({})).run.reasoningEffort, 'high')
+  await f.configure({ reset: true })
+  assert.deepEqual(f.task.target, { kind: 'new', create: {} })
+})
+
+test('fresh delivery blocks stale reuse, retries after restart and rotates once', async t => {
+  const f = await fixture(t)
+  f.task.status = 'active'
+  await f.create({ ...request, run_mode: 'fresh' })
+  f.task.lastDelivery = { targetSessionId: 'runner', messageId: 'message' }
+  const agent = { session: f.session, model: f.model, inbox: { nextTurn: [], nextStep: [] } }
+  f.services.sessionController.create = async () => { throw Error('offline') }
+  await assert.rejects(f.events['schedule/resolve-agent']('runner', async () => agent))
+  await new Promise(resolve => setTimeout(resolve, 400))
+  assert.match((await f.configure({})).run.problem, /offline/)
+  f.services.sessionController.create = async () => ({ sessionId: 'second' })
+  f.services.agents.get = id => ({ ...agent, session: { ...f.session, id } })
+  await f.restart()
+  f.events['schedule/changed']()
+  await new Promise(resolve => setTimeout(resolve, 400))
+  assert.equal(f.task.target.sessionId, 'second')
+  assert.equal(f.writes.length, 2)
+  await f.restart()
+  await new Promise(resolve => setTimeout(resolve, 400))
+  assert.equal(f.writes.length, 2)
 })

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "自动化运行设置",
+    "description": "让每条定时任务拥有自己的模型、思考强度、访问模式、Agent 预设和运行方式，并在任务自有的会话里运行。",
+    "detail": "docs/DETAIL.md"
+  }
+}

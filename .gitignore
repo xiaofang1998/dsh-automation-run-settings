@@ -1,0 +1,5 @@
+DESIGN.md
+node_modules/
+*.tmp
+automation-run-settings.json
+.env*
