@@ -2,6 +2,8 @@
 
 为已有的 DSH 自动化任务选择模型、思考强度、访问模式和 Agent 预设。DSH 继续管理任务名、指令、时间、启停和投递记录。
 
+已收录到 [DSH Plugin Market](https://dsh-plugin.market/plugin/xiaofang1998/dsh-automation-run-settings)（独立社区插件市场）。
+
 ## 安装和使用
 
 1. 下载并解压仓库。在 DSH 的「插件」中选择「添加插件」，选中包含 `package.json` 的目录。保留该目录供本地安装加载。
@@ -28,3 +30,5 @@
 ## 验证
 
 在 Node.js 24 下运行 `node --test`。测试使用临时目录与模拟的 DSH 服务，不投递真实任务。桌面接口核对版本为 DSH 0.3.0-rc.2。
+
+兼容性声明：`engines.dsh` 为 `^0.3.0-rc.2`，`@deepseek-ai/cordis` peer 为 `~4.2.0`。
